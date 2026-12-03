@@ -13,4 +13,4 @@ run_benchmark.sh
 .DS_Store
 
 ## Claude
-CLAUDE.md*.pkl
+CLAUDE.md
