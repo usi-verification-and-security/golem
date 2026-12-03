@@ -11,3 +11,6 @@ run_benchmark.sh
 
 ## macos
 .DS_Store
+
+## Claude
+CLAUDE.md*.pkl

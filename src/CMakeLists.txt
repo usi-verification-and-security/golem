@@ -9,7 +9,7 @@ else(OpenSMT_FOUND)
     FetchContent_Declare(
         OpenSMT
         GIT_REPOSITORY https://github.com/usi-verification-and-security/opensmt.git
-        GIT_TAG 21d3c9a22b00231dd15130a20a46df3ee65044a9
+        GIT_TAG 79a375409e7fc9bf7d2104eeb8ed3d78ecd7ef9a
         GIT_SHALLOW false
         GIT_PROGRESS true
     )
