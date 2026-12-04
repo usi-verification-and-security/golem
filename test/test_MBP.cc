@@ -1046,3 +1046,58 @@ TEST_F(MBP_IntTest, test_NestedModTerms) {
     EXPECT_EQ(model->evaluate(res), logic.getTerm_true());
     EXPECT_FALSE(mentionsAny(logic, res, {x}));
 }
+
+TEST_F(MBP_IntTest, test_DivTermsCompleteQE) {
+    // y is kept, x and z are eliminated; enumerate projections until they cover the formula
+    auto c = [&](int n) { return logic.mkIntConst(FastRational(n)); };
+    auto div = [&](PTRef t, int k) { return logic.mkIntDiv(t, c(k)); };
+    auto mod = [&](PTRef t, int k) { return logic.mkMod(t, c(k)); };
+    PTRef xy = logic.mkPlus(x, y);
+    PTRef range = logic.mkAnd(logic.mkLeq(y, x), logic.mkLeq(x, logic.mkPlus(y, one)));
+    std::vector<std::pair<char const *, PTRef>> flas{
+        {"ceil<=floor", logic.mkAnd(logic.mkLeq(zero, logic.mkPlus(div(x, 4), div(logic.mkNeg(x), 4))),
+                                    logic.mkEq(x, logic.mkTimes(c(3), y)))},
+        {"ceil<=floor+offset",
+         logic.mkAnd(logic.mkLeq(zero, logic.mkPlus(div(xy, 4), div(logic.mkNeg(xy), 4))), range)},
+        {"div=const", logic.mkAnd(logic.mkEq(div(x, 3), c(2)), logic.mkLeq(y, x))},
+        {"negdivisor", logic.mkAnd(logic.mkEq(div(x, -3), y), logic.mkEq(mod(x, 2), zero))},
+        {"nested", logic.mkAnd(logic.mkEq(div(logic.mkPlus(div(x, 2), y), 3), one), range)},
+        {"div in mod", logic.mkAnd(logic.mkEq(mod(logic.mkPlus(div(x, 2), y), 3), one), range)},
+        {"mod in div", logic.mkAnd(logic.mkLeq(one, div(logic.mkPlus(mod(x, 5), y), 3)), logic.mkLeq(x, y))},
+        {"two vars", logic.mkAnd(logic.mkEq(div(logic.mkPlus(x, z), 3), y),
+                                 logic.mkAnd(logic.mkLeq(x, z), logic.mkLeq(z, logic.mkPlus(x, one))))},
+        {"not(div=)", logic.mkAnd(logic.mkNot(logic.mkEq(div(x, 3), y)), logic.mkEq(x, logic.mkTimes(c(3), y)))},
+    };
+    for (auto const & [name, fla] : flas) {
+        auto sat = [&](PTRef f) {
+            SMTSolver s(logic);
+            s.assertProp(f);
+            return s.check() == SMTSolver::Answer::SAT;
+        };
+        PTRef covered = logic.getTerm_false();
+        int n = 0;
+        bool done = false;
+        for (; n < 200; ++n) {
+            SMTSolver solver(logic);
+            solver.assertProp(logic.mkAnd(fla, logic.mkNot(covered)));
+            if (solver.check() != SMTSolver::Answer::SAT) {
+                done = true;
+                break;
+            }
+            auto model = solver.getModel();
+            PTRef res = ModelBasedProjection(logic).project(fla, {x, z}, *model);
+            EXPECT_EQ(model->evaluate(res), logic.getTerm_true()) << name;
+            EXPECT_FALSE(mentionsAny(logic, res, {x, z})) << name;
+            covered = logic.mkOr(covered, res);
+        }
+        std::cout << "QE " << name << ": " << (done ? "complete" : "NOT COMPLETE") << " after " << n
+                  << " projections\n";
+        EXPECT_TRUE(done) << name;
+        for (int v = -15; v <= 15; ++v) { // covered(v) => exists x z. fla(v)
+            PTRef at = logic.mkEq(y, c(v));
+            if (sat(logic.mkAnd(covered, at))) {
+                EXPECT_TRUE(sat(logic.mkAnd(fla, at))) << name << " unsound at y=" << v;
+            }
+        }
+    }
+}
