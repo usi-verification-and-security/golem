@@ -75,6 +75,8 @@ VerificationResult TPAEngine::solve(const ChcDirectedGraph & graph) {
     SingleLoopTransformation transformation;
     auto [ts, backtranslator] = transformation.transform(graph);
     assert(ts);
+    // Trivial QE in toTransitionSystem may leave auxiliary variables (e.g. gaux# from edge contraction)
+    ts = ensureNoAuxiliaryVariablesInInitAndQuery(std::move(ts));
     auto solver = mkSolver();
     auto res = solver->solveTransitionSystem(*ts);
     if (not shouldComputeWitness()) { return VerificationResult(res); }
