@@ -12,6 +12,9 @@
 #include <memory>
 #include <numeric>
 #include <queue>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace {
 enum class BoundType { LOWER, UPPER };
@@ -99,7 +102,7 @@ std::pair<LinearFactor, PTRef> separateVarFromTerm(PTRef var, PTRef term, ArithL
 }
 
 template<typename TIt> void normalizeEqualities(TIt begin, TIt end, ArithLogic & logic) {
-    // mod terms are not touched here: rewriting them needs the model, see purifyModTerms
+    // mod terms are not touched here: rewriting them needs the model, see purifyModAndDivTerms
     std::for_each(begin, end, [&logic](PtAsgn & lit) {
         if (logic.isEquality(lit.tr)) {
             PTRef lhs = logic.getPterm(lit.tr)[0];
@@ -680,6 +683,16 @@ PTRef ModelBasedProjection::project_aux(PTRef fla,
             checkImplicant(implicant, logic, model);
     }
     }
+    // A leaked variable would silently make the projection wrong
+    for (PtAsgn lit : implicant) {
+        auto vars = TermUtils(logic).getVars(lit.tr);
+        if (std::any_of(vars.begin(), vars.end(), [&](PTRef var) {
+                return std::find(boolEndIt, tmp.end(), var) != tmp.end() or
+                       std::string_view(logic.getSymName(var)).starts_with("MBP_LIA_");
+            })) {
+            throw std::logic_error("MBP failed to eliminate all variables");
+        }
+    }
     // Add background literals and build the formula. If requested, set *overapprox.
     return get_mbp(std::move(implicant), withoutVarsToEliminate, original_fla, overapprox);
 }
@@ -693,39 +706,68 @@ void ModelBasedProjection::dumpImplicant(std::ostream & out, implicant_t const &
 
 namespace {
 /*
- * Rewrites the literals so that a mod term over a variable to eliminate only occurs in a divisibility constraint
- * (= (mod t k) 0), the one form the integer projection eliminates: termContainsVar does not look inside a mod term, so
- * any other literal would be copied to the result with the variable (or MBP_LIA_tmp) still in it.
- * With r the value of (mod t k) in the model, (mod t k) = r holds exactly when (mod (- t r) |k|) = 0. A literal
- * L[(mod t k)] is thus replaced by L[r] and (mod (- t r) |k|) = 0: both hold in the model and together they imply L.
- * Nested mod terms are replaced innermost first; mod terms over the remaining variables only are kept.
+ * Rewrites the literals so that the variables to eliminate do not occur inside mod or div terms, except in divisibility
+ * constraints (= (mod t k) 0), the one form the integer projection eliminates. termContainsVar does not look inside mod
+ * and div terms, so any other literal would be copied to the result with the variable (or MBP_LIA_tmp) still in it.
+ * - mod: with r the value of (mod t k) in the model, L[(mod t k)] becomes L[r] and (mod (- t r) |k|) = 0.
+ * - div: with r the value of (mod t k) in the model, L[(div t k)] becomes L[q] and k * q = t - r for a fresh q, which has
+ *   to be eliminated as well. Only the remainder is fixed, not the quotient, so there are finitely many projections.
+ * Nested terms are replaced innermost first; terms over the remaining variables only are kept.
+ * Returns the fresh variables; the model is extended with their values.
  */
-void purifyModTerms(ModelBasedProjection::implicant_t & implicant, PTRef const * beg, PTRef const * end,
-                    ArithLogic & logic, Model & model) {
+std::vector<PTRef> purifyModAndDivTerms(ModelBasedProjection::implicant_t & implicant, PTRef const * beg,
+                                        PTRef const * end, ArithLogic & logic, Model & originalModel,
+                                        std::unique_ptr<Model> & extendedModel) {
     TermUtils utils(logic);
+    std::vector<PTRef> quotients;
+    auto currentModel = [&]() -> Model & { return extendedModel ? *extendedModel : originalModel; };
     auto containsVarToEliminate = [&](PTRef term) {
         auto vars = utils.getVars(term);
-        return std::any_of(vars.begin(), vars.end(), [&](PTRef var) { return std::find(beg, end, var) != end; });
+        return std::any_of(vars.begin(), vars.end(), [&](PTRef var) {
+            return std::find(beg, end, var) != end or
+                   std::find(quotients.begin(), quotients.end(), var) != quotients.end();
+        });
     };
     PTRef const zero = logic.getTerm_IntZero();
     ModelBasedProjection::implicant_t purified;
     std::unordered_set<PTRef, PTRefHash> addedConstraints;
+    std::unordered_map<PTRef, PTRef, PTRefHash> quotientOf;
     for (PtAsgn lit : implicant) {
-        // children before parents, so that an inner mod term is replaced before the one containing it
-        auto isMod = [&](PTRef term) { return logic.isMod(logic.getSymRef(term)); };
-        auto mods = opensmt::matchingSubTerms(logic, lit.tr, isMod);
+        auto isModOrDiv = [&](PTRef term) {
+            return logic.isMod(logic.getSymRef(term)) or logic.isIntDiv(logic.getSymRef(term));
+        };
+        // children before parents, so that an inner term is replaced before the one containing it
+        auto terms = opensmt::matchingSubTerms(logic, lit.tr, isModOrDiv);
         TermUtils::substitutions_map subst;
-        for (PTRef mod : mods) {
-            PTRef current = utils.varSubstitute(mod, subst);
+        for (PTRef term : terms) {
+            PTRef current = utils.varSubstitute(term, subst);
+            if (not isModOrDiv(current)) { continue; }
             PTRef dividend = logic.getPterm(current)[0];
             PTRef divisor = logic.getPterm(current)[1];
             if (not containsVarToEliminate(dividend)) { continue; }
-            PTRef value = model.evaluate(current);
-            PTRef shifted = value == zero ? dividend : logic.mkMinus(dividend, value);
-            PTRef modulus = logic.mkIntConst(abs(logic.getNumConst(divisor)));
-            PTRef constraint = logic.mkEq(logic.mkMod(shifted, modulus), zero);
-            if (addedConstraints.insert(constraint).second) { purified.emplace_back(constraint, l_True); }
-            subst.insert({current, value});
+            PTRef value = currentModel().evaluate(current);
+            FastRational const k = logic.getNumConst(divisor);
+            if (logic.isMod(logic.getSymRef(current))) {
+                PTRef shifted = value == zero ? dividend : logic.mkMinus(dividend, value);
+                PTRef constraint = logic.mkEq(logic.mkMod(shifted, logic.mkIntConst(abs(k))), zero);
+                if (constraint != logic.getTerm_true() and addedConstraints.insert(constraint).second) {
+                    purified.emplace_back(constraint, l_True);
+                }
+                subst.insert({current, value});
+                continue;
+            }
+            auto it = quotientOf.find(current);
+            if (it == quotientOf.end()) {
+                FastRational const r =
+                    logic.getNumConst(currentModel().evaluate(dividend)) - k * logic.getNumConst(value);
+                PTRef q = logic.mkIntVar(("MBP_LIA_div" + std::to_string(quotients.size())).c_str());
+                extendedModel = currentModel().extend(q, value);
+                quotients.push_back(q);
+                it = quotientOf.insert({current, q}).first;
+                PTRef definition = logic.mkEq(logic.mkTimes(divisor, q), logic.mkMinus(dividend, logic.mkIntConst(r)));
+                purified.emplace_back(definition, l_True);
+            }
+            subst.insert({current, it->second});
         }
         if (subst.empty()) {
             purified.push_back(lit);
@@ -733,21 +775,26 @@ void purifyModTerms(ModelBasedProjection::implicant_t & implicant, PTRef const *
         }
         PTRef rest = utils.varSubstitute(lit.tr, subst);
         if (logic.isConstant(rest)) {
-            // the literal only constrained the mod terms
+            // the literal only constrained the replaced terms
             assert((rest == logic.getTerm_true()) == (lit.sgn == l_True));
             continue;
         }
         purified.emplace_back(rest, lit.sgn);
     }
     implicant = std::move(purified);
+    return quotients;
 }
 } // namespace
 
-ModelBasedProjection::implicant_t ModelBasedProjection::projectIntegerVars(PTRef * beg, PTRef * end,
-                                                                           implicant_t implicant, Model & model) {
+ModelBasedProjection::implicant_t
+ModelBasedProjection::projectIntegerVars(PTRef * beg, PTRef * end, implicant_t implicant, Model & originalModel) {
     auto & lialogic = dynamic_cast<ArithLogic &>(logic);
     assert(lialogic.hasIntegers());
-    purifyModTerms(implicant, beg, end, lialogic, model);
+    std::unique_ptr<Model> extendedModel;
+    // The quotients are eliminated first
+    std::vector<PTRef> toEliminate = purifyModAndDivTerms(implicant, beg, end, lialogic, originalModel, extendedModel);
+    toEliminate.insert(toEliminate.end(), beg, end);
+    Model & model = extendedModel ? *extendedModel : originalModel;
     checkImplicant(implicant, logic, model);
     div_constraints_t divConstraints;
     auto isDivisibilityConstraint = [&lialogic](PtAsgn lit) {
@@ -782,8 +829,7 @@ ModelBasedProjection::implicant_t ModelBasedProjection::projectIntegerVars(PTRef
     }
     implicant.erase(divConstraintsBeg, implicant.end());
     // TODO: sort variables
-    for (PTRef * it = beg; it != end; ++it) {
-        PTRef var = *it;
+    for (PTRef var : toEliminate) {
         if (not(lialogic.isNumVar(lialogic.getSymRef(var)) and lialogic.getSortRef(var) == lialogic.getSort_int())) {
             throw std::logic_error("Non-integer variable encountered in MBP for integers!");
         }
