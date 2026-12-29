@@ -1031,7 +1031,8 @@ std::tuple<ReachabilityNonterm::Answer, PTRef> ReachabilityNonterm::checkTermina
         // subinv is a transition invariant, i.e. an over-approximation of the transitive closure, so its image
         // contains states unreachable from reached, which are not known to terminate (and may be nonterminating).
         // Optionally, the states really reachable from reached (avoiding covered states) are added, see forwardCone.
-        sink = TermUtils(logic).simplifyMax(logic.mkOr({sink, reached, subinv}));
+        sink = sinkPostDepth > 0 ? forwardCone(reached, transition, sink, logic)
+                                 : TermUtils(logic).simplifyMax(logic.mkOr({sink, reached}));
         smt_checker.resetSolver();
         smt_checker.assertProp(
             logic.mkAnd({inv, logic.mkOr(subinv, id), TimeMachine(logic).sendFlaThroughTime(inv,1), TimeMachine(logic).sendFlaThroughTime(transition, 1),
