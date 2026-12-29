@@ -541,9 +541,6 @@ PTRef constructTransitionInvariantCandidates(PTRef init, PTRef transition, PTRef
 std::tuple<ReachabilityNonterm::Answer, PTRef> ReachabilityNonterm::analyzeTS(PTRef init, PTRef transition, PTRef sink,
                                                                               ArithLogic & logic) {
     PTRef inv = logic.getTerm_true();
-    std::cout << "Init: " << logic.pp(init) << '\n';
-    std::cout << "Transition: " << logic.pp(transition) << '\n';
-    std::cout << "Sink: " << logic.pp(sink) << '\n';
     while (true) {
         // TODO:  graph based instead of TS
         auto graph = constructHyperGraph(init, transition, sink, logic, vars);
@@ -798,7 +795,7 @@ void ReachabilityNonterm::synthesizeInvariant(PTRef inv, PTRef transition, Arith
     SMTSolver checker(logic, SMTSolver::WitnessProduction::NONE);
     vec<PTRef> tempCands;
     strictCandidates.copyTo(tempCands);
-    std::cout << "Strict cands size before: " << strictCandidates.size() << '\n';
+    // std::cout << "Strict cands size before: " << strictCandidates.size() << '\n';
     // std::cout << "Cands: " << logic.pp(logic.mkOr(strictCandidates))<< '\n';;
     std::vector kept(strictCandidates.size(), true);
     auto keptWithout = [&](int skip) {
@@ -827,7 +824,7 @@ void ReachabilityNonterm::synthesizeInvariant(PTRef inv, PTRef transition, Arith
         }
     }
     strictCandidates = keptWithout(-1);
-    std::cout << "Strict cands size after: " << strictCandidates.size() << '\n';
+    // std::cout << "Strict cands size after: " << strictCandidates.size() << '\n';
     // std::cout << "Cands: " << logic.pp(logic.mkOr(strictCandidates))<< '\n';;
     // return logic.mkOr(strictCandidates);
 }
