@@ -541,7 +541,9 @@ PTRef constructTransitionInvariantCandidates(PTRef init, PTRef transition, PTRef
 std::tuple<ReachabilityNonterm::Answer, PTRef> ReachabilityNonterm::analyzeTS(PTRef init, PTRef transition, PTRef sink,
                                                                               ArithLogic & logic) {
     PTRef inv = logic.getTerm_true();
-
+    std::cout << "Init: " << logic.pp(init) << '\n';
+    std::cout << "Transition: " << logic.pp(transition) << '\n';
+    std::cout << "Sink: " << logic.pp(sink) << '\n';
     while (true) {
         // TODO:  graph based instead of TS
         auto graph = constructHyperGraph(init, transition, sink, logic, vars);
@@ -1032,8 +1034,7 @@ std::tuple<ReachabilityNonterm::Answer, PTRef> ReachabilityNonterm::checkTermina
         // subinv is a transition invariant, i.e. an over-approximation of the transitive closure, so its image
         // contains states unreachable from reached, which are not known to terminate (and may be nonterminating).
         // Optionally, the states really reachable from reached (avoiding covered states) are added, see forwardCone.
-        sink = sinkPostDepth > 0 ? forwardCone(reached, transition, sink, logic)
-                                 : TermUtils(logic).simplifyMax(logic.mkOr({sink, reached}));
+        sink = TermUtils(logic).simplifyMax(logic.mkOr({sink, reached, subinv}));
         smt_checker.resetSolver();
         smt_checker.assertProp(
             logic.mkAnd({inv, logic.mkOr(subinv, id), TimeMachine(logic).sendFlaThroughTime(inv,1), TimeMachine(logic).sendFlaThroughTime(transition, 1),
